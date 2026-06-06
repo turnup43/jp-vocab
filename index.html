@@ -156,6 +156,10 @@
   .switch button { padding: 8px 12px; font-size:12px; border: none; background: transparent; color: var(--muted); border-radius: 8px; }
   .switch button.on { background: var(--accent2); color: white; }
 
+  #autoPlayBtn { width: 100%; }
+  #autoPlayBtn.on { background: var(--warn); border-color: var(--warn); color: #fff;
+    animation: pulse 1.4s ease-in-out infinite; }
+
   .stat { display:flex; justify-content:space-between; align-items:center; padding: 6px 0; font-size:13px; color: var(--muted); }
   .stat b { color: var(--text); }
 
@@ -277,12 +281,21 @@
       <button id="flipBtn">뒤집기 ↻</button>
       <button id="nextBtn" class="primary">다음 →</button>
     </div>
-    <div class="row" style="justify-content:center; margin-top:10px;">
+    <div class="row" style="margin-top:10px;">
+      <button id="autoPlayBtn" class="primary">▶ 자동재생 (3회 반복)</button>
+    </div>
+    <div class="row" style="justify-content:space-between; margin-top:10px; gap:10px; flex-wrap:wrap;">
       <div class="switch" id="rateSwitchStudy">
         <button data-rate="0.5">0.5×</button>
         <button data-rate="1">1×</button>
         <button data-rate="1.25">1.25×</button>
         <button data-rate="1.5">1.5×</button>
+      </div>
+      <div class="switch" id="repeatSwitch" title="자동재생 시 발음 반복 횟수">
+        <button data-rep="1">1회</button>
+        <button data-rep="2">2회</button>
+        <button data-rep="3">3회</button>
+        <button data-rep="5">5회</button>
       </div>
     </div>
   </section>
@@ -322,8 +335,9 @@ function loadState() {
       delay: typeof s.delay === 'number' ? s.delay : 4,
       rate: typeof s.rate === 'number' ? s.rate : 1,
       autoSpeak: typeof s.autoSpeak === 'boolean' ? s.autoSpeak : true,
+      repeat: typeof s.repeat === 'number' ? s.repeat : 3,
     };
-  } catch { return { completed: [], lastDay: null, mode: 'jp', delay: 4, rate: 1, autoSpeak: true }; }
+  } catch { return { completed: [], lastDay: null, mode: 'jp', delay: 4, rate: 1, autoSpeak: true, repeat: 3 }; }
 }
 function saveState() { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
 
@@ -485,6 +499,7 @@ function startStudy(day, isReview) {
   if (!items.length) return;
   // Shuffle? No — keep textbook order. But we could optionally shuffle later.
   study = { day, items: items.slice(), idx: 0, mode: state.mode, isReview: !!isReview };
+  autoPlay = false;
   homeView.classList.add('hidden');
   studyView.classList.remove('hidden');
   endView.classList.add('hidden');
@@ -496,6 +511,7 @@ let autoTimer = null, countdownTimer = null;
 function clearTimers() {
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
   if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+  if (autoPlayTimer) { clearTimeout(autoPlayTimer); autoPlayTimer = null; }
   stopSpeak();
 }
 
@@ -522,6 +538,11 @@ function renderCard() {
   document.querySelectorAll('#rateSwitchStudy button').forEach(b => {
     b.classList.toggle('on', parseFloat(b.dataset.rate) === state.rate);
   });
+  // Update repeat switch + auto-play button label/state
+  document.querySelectorAll('#repeatSwitch button').forEach(b => {
+    b.classList.toggle('on', parseInt(b.dataset.rep, 10) === state.repeat);
+  });
+  updateAutoPlayBtn();
 
   if (mode === 'jp') {
     // Japanese-first: show JP + reading, answer = Korean
@@ -530,7 +551,7 @@ function renderCard() {
     readingEl.textContent = it.r && it.r !== it.j ? it.r : '';
     answerEl.textContent = it.k;
     hintEl.textContent = '탭하여 한국어 뜻 보기';
-    if (state.autoSpeak) setTimeout(() => speak(it.j), 250);
+    if (state.autoSpeak && !autoPlay) autoTimer = setTimeout(() => speak(it.j), 250);
   } else {
     // Korean-first: show K, hide JP, auto-reveal after delay
     promptEl.className = 'prompt';
@@ -540,23 +561,28 @@ function renderCard() {
       (it.r && it.r !== it.j ? `<div style="font-size:16px;color:var(--muted);margin-top:6px;">${it.r}</div>` : '');
     hintEl.textContent = `${state.delay}초 후 자동 표시 · 탭하여 즉시 보기`;
 
-    // Start countdown
-    let remain = state.delay;
-    $('#countdown').textContent = `${remain}s`;
-    countdownTimer = setInterval(() => {
-      remain -= 1;
-      if (remain >= 0) $('#countdown').textContent = `${remain}s`;
-      if (remain <= 0) {
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-      }
-    }, 1000);
-    autoTimer = setTimeout(() => {
-      card.classList.add('flipped');
-      hintEl.textContent = '탭하여 다음으로';
-      if (state.autoSpeak) speak(it.j);
-    }, state.delay * 1000);
+    // Start countdown (skipped while auto-play drives the deck)
+    if (!autoPlay) {
+      let remain = state.delay;
+      $('#countdown').textContent = `${remain}s`;
+      countdownTimer = setInterval(() => {
+        remain -= 1;
+        if (remain >= 0) $('#countdown').textContent = `${remain}s`;
+        if (remain <= 0) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }, 1000);
+      autoTimer = setTimeout(() => {
+        card.classList.add('flipped');
+        hintEl.textContent = '탭하여 다음으로';
+        if (state.autoSpeak) speak(it.j);
+      }, state.delay * 1000);
+    }
   }
+
+  // Auto-play: pronounce N times then advance
+  if (autoPlay) autoPlayStep();
 }
 
 function flipCard() {
@@ -592,7 +618,9 @@ function prevCard() {
 }
 
 function finishStudy() {
+  autoPlay = false;
   clearTimers();
+  updateAutoPlayBtn();
   studyView.classList.add('hidden');
   endView.classList.remove('hidden');
   homeView.classList.add('hidden');
@@ -607,6 +635,94 @@ function finishStudy() {
     $('#endDesc').textContent = `${study.items.length}단어 다 봤어요. 내일 또 봐요.`;
     $('#endComplete').classList.remove('hidden');
   }
+}
+
+// --- Auto-play (pronounce N times per card, then advance) ---
+let autoPlay = false;
+let autoPlayTimer = null;
+const AUTOPLAY_GAP = 450;      // ms pause between repeats
+const AUTOPLAY_CARD_GAP = 800; // ms pause before moving to next card
+
+function updateAutoPlayBtn() {
+  const b = document.getElementById('autoPlayBtn');
+  if (!b) return;
+  b.classList.toggle('on', autoPlay);
+  b.textContent = autoPlay ? '⏸ 자동재생 멈춤' : `▶ 자동재생 (${state.repeat}회 반복)`;
+}
+
+// Speak `text` `times` times in a row, then call onAllDone(). Honors the autoPlay flag for aborting.
+function speakRepeat(text, times, onAllDone) {
+  if (!('speechSynthesis' in window) || !text) { if (onAllDone) onAllDone(); return; }
+  try { speechSynthesis.cancel(); } catch {}
+  const btn = document.getElementById('speakBtn');
+  let count = 0;
+  const once = () => {
+    if (!autoPlay) return;
+    $('#countdown').textContent = `🔁 ${count + 1}/${times}`;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ja-JP';
+    if (jpVoice) u.voice = jpVoice;
+    u.rate = state.rate || 1;
+    u.pitch = 1;
+    if (btn) btn.classList.add('speaking');
+    u.onend = u.onerror = () => {
+      if (btn) btn.classList.remove('speaking');
+      if (!autoPlay) return;
+      count += 1;
+      if (count < times) {
+        autoPlayTimer = setTimeout(once, AUTOPLAY_GAP);
+      } else if (onAllDone) {
+        onAllDone();
+      }
+    };
+    speechSynthesis.speak(u);
+  };
+  once();
+}
+
+function autoPlayStep() {
+  if (!autoPlay || !study) return;
+  const it = study.items[study.idx];
+  if (!it) { stopAutoPlay(); return; }
+  $('#card').classList.add('flipped'); // reveal answer while it plays
+  $('#hint').textContent = '⏵ 자동재생 중… (탭하면 멈춤)';
+  speakRepeat(it.j, state.repeat, () => {
+    if (!autoPlay) return;
+    autoPlayTimer = setTimeout(() => {
+      if (!autoPlay) return;
+      if (study.idx + 1 >= study.items.length) {
+        stopAutoPlay();
+        finishStudy();
+        return;
+      }
+      study.idx += 1;
+      renderCard(); // autoPlay still true → re-invokes autoPlayStep
+    }, AUTOPLAY_CARD_GAP);
+  });
+}
+
+function startAutoPlay() {
+  if (!study) return;
+  autoPlay = true;
+  updateAutoPlayBtn();
+  clearTimers(); // cancel any pending normal timers/speech
+  autoPlayStep();
+}
+
+function stopAutoPlay() {
+  autoPlay = false;
+  if (autoPlayTimer) { clearTimeout(autoPlayTimer); autoPlayTimer = null; }
+  try { speechSynthesis.cancel(); } catch {}
+  const sb = document.getElementById('speakBtn');
+  if (sb) sb.classList.remove('speaking');
+  $('#countdown').textContent = '';
+  $('#hint').textContent = '탭하여 다음으로';
+  updateAutoPlayBtn();
+}
+
+function toggleAutoPlay() {
+  if (autoPlay) stopAutoPlay();
+  else startAutoPlay();
 }
 
 // --- Event handlers ---
@@ -646,6 +762,7 @@ $('#resetAll').onclick = () => {
 };
 
 $('#card').onclick = () => {
+  if (autoPlay) { stopAutoPlay(); return; }
   const card = $('#card');
   if (card.classList.contains('flipped')) {
     nextCard();
@@ -657,8 +774,8 @@ $('#card').onclick = () => {
 $('#flipBtn').onclick = (e) => { e.stopPropagation(); flipCard(); };
 $('#nextBtn').onclick = (e) => { e.stopPropagation(); nextCard(); };
 $('#prevBtn').onclick = (e) => { e.stopPropagation(); prevCard(); };
-$('#exitStudy').onclick = () => { clearTimers(); study = null; showHome(); };
-$('#goHome').onclick = () => { clearTimers(); study = null; showHome(); };
+$('#exitStudy').onclick = () => { stopAutoPlay(); clearTimers(); study = null; showHome(); };
+$('#goHome').onclick = () => { stopAutoPlay(); clearTimers(); study = null; showHome(); };
 
 $('#endComplete').onclick = () => {
   if (study && !study.isReview) {
@@ -697,6 +814,19 @@ document.querySelectorAll('#rateSwitchStudy button').forEach(b => {
   b.onclick = (e) => { e.stopPropagation(); setRate(parseFloat(b.dataset.rate)); };
 });
 
+// Auto-play button + repeat-count switch
+$('#autoPlayBtn').onclick = (e) => { e.stopPropagation(); toggleAutoPlay(); };
+document.querySelectorAll('#repeatSwitch button').forEach(b => {
+  b.onclick = (e) => {
+    e.stopPropagation();
+    state.repeat = parseInt(b.dataset.rep, 10);
+    saveState();
+    document.querySelectorAll('#repeatSwitch button').forEach(x =>
+      x.classList.toggle('on', parseInt(x.dataset.rep, 10) === state.repeat));
+    updateAutoPlayBtn();
+  };
+});
+
 // Auto-speak switch
 document.querySelectorAll('#autoSpeakSwitch button').forEach(b => {
   b.onclick = () => {
@@ -715,6 +845,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 's' || e.key === 'S') { // 's' to speak
     e.preventDefault();
     if (study) { const it = study.items[study.idx]; if (it) speak(it.j); }
+  }
+  else if (e.key === 'a' || e.key === 'A') { // 'a' to toggle auto-play
+    e.preventDefault();
+    toggleAutoPlay();
   }
 });
 
